@@ -1,0 +1,46 @@
+AllCops:
+  NewCops: enable
+  SuggestExtensions: false
+  # fastlane's minimum
+  TargetRubyVersion: 3.3
+
+Metrics/MethodLength:
+  Enabled: false
+
+Metrics/AbcSize:
+  Enabled: false
+
+Metrics/BlockLength:
+  Exclude:
+    - spec/**/*.rb
+
+Layout/LineLength:
+  Enabled: false
+
+Style/FrozenStringLiteralComment:
+  Enabled: false
+
+# fastlane's Action API names these methods
+Naming/PredicatePrefix:
+  AllowedMethods:
+    - is_supported?
+
+Naming/PredicateMethod:
+  Exclude:
+    - lib/fastlane/plugin/secure_keys/actions/*.rb
+
+# Fastlane is fastlane's namespace, documented there
+Style/Documentation:
+  Exclude:
+    - spec/**/*.rb
+    - lib/fastlane/plugin/secure_keys/helper/*.rb
+
+# The same as secure-keys
+Metrics/ClassLength:
+  Enabled: false
+
+Metrics/CyclomaticComplexity:
+  Enabled: false
+
+Metrics/PerceivedComplexity:
+  Enabled: false
