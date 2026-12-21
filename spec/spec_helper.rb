@@ -33,6 +33,11 @@ RSpec.configure do |config|
   config.disable_monkey_patching!
   config.order = :random
 
+  # The secure-keys gem is in this bundle, as a dependency; examples use the stand-in instead
+  config.before do
+    allow(Fastlane::Helper::SecureKeysCommand).to receive(:installed_executable).and_return(nil) unless RSpec.current_example.metadata[:installed_gem]
+  end
+
   # Actions export variables; keep each example's environment to itself
   config.around do |example|
     saved = ENV.to_h

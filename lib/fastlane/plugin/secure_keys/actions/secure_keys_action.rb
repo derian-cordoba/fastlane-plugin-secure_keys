@@ -15,6 +15,7 @@ module Fastlane
         UI.important("The build phase splits SECURE_KEYS_COMMAND on spaces, so '#{command}' won't run from it") unless command.phase_safe?
 
         # gym, scan and xcodebuild pass the environment through to the build phase
+        command.export
         ENV['SECURE_KEYS_COMMAND'] = command.to_s
         ENV['SECURE_KEYS_CI'] = 'true' if params[:ci]
         lane_context[SharedValues::SECURE_KEYS_COMMAND] = command.to_s
@@ -43,7 +44,7 @@ module Fastlane
       end
 
       def self.details
-        'Finds secure-keys (in your Gemfile.lock, on PATH or in Homebrew), exports SECURE_KEYS_COMMAND so the ' \
+        'Finds secure-keys (in your bundle, where the plugin installs it, or on PATH or in Homebrew), exports SECURE_KEYS_COMMAND so the ' \
           'build phase that gym or scan runs uses the same copy, and runs `secure-keys doctor`. doctor fails with every ' \
           'missing secret at once, before a long build, and never prints a value.'
       end

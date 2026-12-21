@@ -9,6 +9,7 @@ module Fastlane
       # @param arguments [Array<String>]
       # @return [Boolean] whether the command exited with 0
       def self.run(command, arguments)
+        command.export
         # With a block, sh reports a failure instead of raising, so the action can explain it
         Fastlane::Actions.sh(*command.argv, *arguments) { |status, _output, _shell_command| status.exitstatus.zero? }
       end

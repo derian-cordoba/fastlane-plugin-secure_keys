@@ -4,8 +4,9 @@
 
 Use [secure-keys](https://github.com/derian-cordoba/secure-keys) from fastlane. secure-keys encrypts your app's secrets into a git-ignored Swift file from an Xcode build phase, reading them from the Keychain, environment variables or a secret manager.
 
-This plugin adds two actions:
+This plugin installs secure-keys with your bundle, and adds three actions:
 
+- **`secure_keys_install`** adds the secure-keys build phase to your app target, once.
 - **`secure_keys`** (or `setup_secure_keys`) points the build phase at secure-keys, then checks every secret **before** the build.
 - **`secure_keys_validate`** scans your source for credentials, or lints it for secrets passed to `print` and logging calls.
 
@@ -15,12 +16,41 @@ This plugin adds two actions:
 fastlane add_plugin secure_keys
 ```
 
-The plugin runs the `secure-keys` CLI, which it doesn't install. Install it with Homebrew or Bundler, and add the build phase to your app once:
+The plugin depends on the `secure-keys` gem, so `bundle install` installs the CLI too. Then add the build phase to your app once, and commit the project:
 
 ```bash
-brew install derian-cordoba/secure-keys/secure-keys   # or: gem 'secure-keys' in your Gemfile
-secure-keys source install --target MyApp
+bundle exec fastlane run secure_keys_install target:MyApp
 ```
+
+**Building from Xcode** (⌘B) runs the same build phase, but without fastlane, so it can't use the copy in your bundle: Xcode doesn't see rbenv, asdf or your bundle's gems. Anyone who builds from Xcode needs a `secure-keys` that Xcode finds, and Homebrew is the simplest:
+
+```bash
+brew install derian-cordoba/secure-keys/secure-keys
+```
+
+Builds through fastlane, locally or in CI, need nothing else.
+
+## `secure_keys_install`
+
+```bash
+bundle exec fastlane run secure_keys_install target:MyApp
+```
+
+```ruby
+secure_keys_install(target: "MyApp", environments: { "Debug" => "development", "Release" => "production" })
+```
+
+It runs `secure-keys source install`, which adds a Run Script phase that writes the encrypted `.secure-keys/Generated/SecureKeys.swift` on every build, and adds that file to the target. It changes the Xcode project, so run it once and commit the result rather than in every lane. Running it again updates the phase.
+
+| Option | Default | Description |
+|---|---|---|
+| `target` | the only app target | The app target that compiles the secrets |
+| `xcodeproj` | the first in the folder | The Xcode project |
+| `environments` | | The environment in `.secure-keys.yml` for each build configuration, as a Hash or as `"Debug=development,Release=production"` |
+| `strict` | `false` | Generate redacted secrets, and fail the build when one is printed or logged (Swift 6.1+) |
+| `disable_script_sandboxing` | `false` | Set `ENABLE_USER_SCRIPT_SANDBOXING=NO`. secure-keys works with Xcode's sandbox, so it's rarely needed |
+| `phase_command` | `secure-keys` | What the phase runs when `SECURE_KEYS_COMMAND` isn't set, as in a build from Xcode |
+| `command` | found automatically | As in `secure_keys` |
 
 ## `secure_keys`
 
@@ -35,11 +65,11 @@ end
 
 It does three things:
 
-1. **Finds secure-keys.** It uses `bundle exec secure-keys` when your `Gemfile.lock` lists it, and otherwise `secure-keys` on `PATH` or in Homebrew's folders (`/opt/homebrew/bin`, `/usr/local/bin`).
-2. **Exports `SECURE_KEYS_COMMAND`** (and `SECURE_KEYS_CI` with `ci: true`). gym, scan and xcodebuild pass it to the build phase, which then runs the same copy.
+1. **Finds secure-keys.** It uses `bundle exec secure-keys` when your `Gemfile.lock` lists it, which it does once the plugin is in your `Pluginfile`. Without Bundler, it uses the gem installed with the plugin, and then `secure-keys` on `PATH` or in Homebrew's folders (`/opt/homebrew/bin`, `/usr/local/bin`).
+2. **Exports `SECURE_KEYS_COMMAND`** (and `SECURE_KEYS_CI` with `ci: true`, and `BUNDLE_GEMFILE` with an absolute path for the bundle). gym, scan and xcodebuild pass them to the build phase, which then runs the same copy from `$SRCROOT`.
 3. **Runs `secure-keys doctor`.** It checks that every secret resolves and that the project is set up, without printing a value, and fails the lane otherwise.
 
-**Under `bundle exec fastlane`**, Bundler makes every Ruby program it starts load fastlane's bundle. A secure-keys installed with Homebrew or RubyGems then fails with "Could not find … in locally installed gems", and so does the build phase. The action runs secure-keys, and exports the command, with Bundler's variables removed (`/usr/bin/env -u RUBYOPT -u RUBYLIB -u BUNDLER_SETUP …`), so you don't have to add secure-keys to your Gemfile.
+**Under `bundle exec fastlane`**, Bundler makes every Ruby program it starts load fastlane's bundle. The copy in your bundle works there, but one installed with Homebrew or RubyGems (with `command:`, or a bundle without the plugin) fails with "Could not find … in locally installed gems", and so does the build phase. For those, the action runs secure-keys, and exports the command, with Bundler's variables removed (`/usr/bin/env -u RUBYOPT -u RUBYLIB -u BUNDLER_SETUP …`).
 
 | Option | Default | Description |
 |---|---|---|
