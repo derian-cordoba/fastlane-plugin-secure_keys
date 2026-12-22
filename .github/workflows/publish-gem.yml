@@ -1,0 +1,240 @@
+name: Publish gem
+
+# Publishes a release when a `release/vX.Y.Z` pull request is squash-merged into main, the same
+# way secure-keys does.
+#
+# Running on `push` to main (not on `pull_request: closed`) means the job runs the workflow as it
+# is on main, with `github.ref == refs/heads/main`. That lets the `release` environment restrict
+# deployments to main, and RubyGems trusted publishing accept only this workflow in that
+# environment. No long-lived RubyGems token is stored anywhere.
+#
+# The job can be re-run: when the version is already on RubyGems, it downloads that exact gem
+# instead of building and pushing again, then finishes whatever is missing (attestations, the
+# tag and the Release).
+
+on:
+  push:
+    branches:
+      - main
+
+  # The first release, a version whose release pull request merged without publishing, or one
+  # whose run failed before the fix reached main (re-running that run would use the workflow as it
+  # was at the release commit). Only from main, and the version must match version.rb there.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish (X.Y.Z), as in lib/fastlane/plugin/secure_keys/version.rb on main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-gem
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+
+    steps:
+      - name: Find the release pull request for this commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ "$REF" != "refs/heads/main" ]; then
+              echo "::error::Run this workflow from main, not ${REF}"
+              exit 1
+            fi
+            if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::The version must look like X.Y.Z, got '${INPUT_VERSION}'"
+              exit 1
+            fi
+            echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "Release v${INPUT_VERSION} (started by hand)"
+            exit 0
+          fi
+
+          branch=$(gh api "repos/${REPOSITORY}/commits/${SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == env.SHA)][0].head.ref // ""')
+
+          if [[ "$branch" =~ ^release/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "Release v${BASH_REMATCH[1]} (merged from ${branch})"
+          else
+            echo "Not a release merge (branch: '${branch:-none}'), nothing to publish"
+          fi
+
+  publish:
+    name: Publish v${{ needs.detect.outputs.version }}
+    needs: detect
+    if: needs.detect.outputs.version != ''
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write # create the tag and the GitHub Release
+      id-token: write # RubyGems trusted publishing, Sigstore signing, attestations
+      attestations: write
+      artifact-metadata: write
+
+    env:
+      VERSION: ${{ needs.detect.outputs.version }}
+      GEM_NAME: fastlane-plugin-secure_keys
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      # Build outputs live outside the checkout, so they can't end up in the gem. The path must be
+      # absolute without `..`: actions/attest rejects relative segments in subject-path and sbom-path.
+      # The runner context isn't available in a job's env:, hence $GITHUB_ENV.
+      - name: Set the output folder
+        run: echo "DIST=${RUNNER_TEMP}/dist" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # RubyGems 4.1 has `gem push --attestation`.
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.3'
+          rubygems: 4.1.2
+
+      - name: Check the version matches version.rb
+        run: |
+          gem_version=$(ruby -Ilib -rfastlane/plugin/secure_keys/version -e 'print Fastlane::SecureKeys::VERSION')
+          if [ "$gem_version" != "$VERSION" ]; then
+            echo "::error::The release says v${VERSION}, but version.rb says ${gem_version}"
+            exit 1
+          fi
+
+      - name: Check the changelog has a section for the version
+        run: |
+          if ! grep -q "^## ${VERSION}\$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## ${VERSION}' section"
+            exit 1
+          fi
+
+      - name: Check whether the version is already on RubyGems
+        id: rubygems
+        run: |
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 \
+            "https://rubygems.org/api/v2/rubygems/${GEM_NAME}/versions/${VERSION}.json")
+
+          case "$status" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT"
+                 echo "::notice::v${VERSION} is already on RubyGems; it will not be pushed again" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "::error::Unexpected status ${status} from RubyGems"; exit 1 ;;
+          esac
+
+      - name: Build the gem (reproducible)
+        id: gem
+        env:
+          PUBLISHED: ${{ steps.rubygems.outputs.published }}
+        run: |
+          mkdir -p "$DIST"
+          file="${DIST}/${GEM_NAME}-${VERSION}.gem"
+
+          if [ "$PUBLISHED" = "true" ]; then
+            # Use the exact bytes RubyGems serves, so the assets describe the published gem.
+            (cd "$DIST" && gem fetch "$GEM_NAME" --version "$VERSION")
+          else
+            # The commit date as the build date makes the build reproducible: rebuilding
+            # this commit with the same RubyGems version gives the same SHA-256.
+            SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) gem build "${GEM_NAME}.gemspec" --output "$file"
+          fi
+
+          test -f "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          (cd "$DIST" && sha256sum "$(basename "$file")" > SHA256SUMS && cat SHA256SUMS)
+
+      # The SBOM lists what a user installs: the gem is installed into an empty folder, which
+      # resolves its runtime dependencies (secure-keys and its own), and only the installed
+      # gemspecs are cataloged. fastlane itself isn't a dependency of the gem, so it isn't listed.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+
+      - name: Generate the SBOM (CycloneDX)
+        id: sbom
+        env:
+          GEM_FILE: ${{ steps.gem.outputs.file }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        # Resolved like a user's install on purpose, not from a Gemfile.lock.
+        run: | # zizmor: ignore[adhoc-packages]
+          gem install "$GEM_FILE" --install-dir "${RUNNER_TEMP}/sbom-gems" --no-document
+
+          sbom="${DIST}/${GEM_NAME}-${VERSION}.cdx.json"
+          "$SYFT" scan "dir:${RUNNER_TEMP}/sbom-gems" \
+            --override-default-catalogers ruby-installed-gemspec-cataloger \
+            --select-catalogers -file \
+            --source-name "$GEM_NAME" --source-version "$VERSION" \
+            --quiet --output "cyclonedx-json=${sbom}"
+
+          echo "file=$sbom" >> "$GITHUB_OUTPUT"
+          ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["components"].map { |c| c["purl"] }.sort' "$sbom"
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.gem.outputs.file }}
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.gem.outputs.file }}
+          sbom-path: ${{ steps.sbom.outputs.file }}
+
+      # Exports a short-lived API key as GEM_HOST_API_KEY (and two aliases) for later steps.
+      - name: Configure RubyGems trusted publishing
+        if: steps.rubygems.outputs.published == 'false'
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+
+      # Signing explicitly (instead of letting `gem push` try on its own) makes a signing
+      # failure stop the job before anything is published, rather than push without provenance.
+      - name: Publish gem - RubyGems (with Sigstore attestation)
+        if: steps.rubygems.outputs.published == 'false'
+        env:
+          GEM_FILE: ${{ steps.gem.outputs.file }}
+        run: |
+          bundle="${GEM_FILE}.sigstore.json"
+          gem exec --conservative sigstore-cli:0.3.0 sign "$GEM_FILE" --bundle "$bundle"
+          gem push "$GEM_FILE" --attestation "$bundle"
+
+      # The notes are the version's CHANGELOG section, followed by GitHub's list of pull requests
+      - name: Create the tag and the GitHub Release
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          tag="v${VERSION}"
+          assets=("${DIST}/${GEM_NAME}-${VERSION}.gem" "${DIST}/${GEM_NAME}-${VERSION}.cdx.json" "${DIST}/SHA256SUMS")
+          if [ -f "${DIST}/${GEM_NAME}-${VERSION}.gem.sigstore.json" ]; then
+            assets+=("${DIST}/${GEM_NAME}-${VERSION}.gem.sigstore.json")
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release ${tag} exists; updating its assets"
+            gh release upload "$tag" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            notes="${RUNNER_TEMP}/notes.md"
+            awk -v heading="## ${VERSION}" '$0 == heading { found = 1; next } found && /^## / { exit } found' CHANGELOG.md > "$notes"
+
+            gh release create "$tag" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" \
+              --title "$tag" \
+              --notes-file "$notes" \
+              --generate-notes
+          fi
