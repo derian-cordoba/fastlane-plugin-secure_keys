@@ -172,6 +172,21 @@ bundle exec secure-keys keys add stripeApiKey --env playground
 
 If one is missing, `secure_keys` stops the lane before the build and names it.
 
+## Releasing
+
+1. Bump `lib/fastlane/plugin/secure_keys/version.rb` and add a `## X.Y.Z` section to `CHANGELOG.md`.
+2. Push a `release/vX.Y.Z` branch and open a pull request to `main`.
+3. Merging it runs `publish-gem.yml` in the `release` environment, which allows deployments from `main` only. The workflow:
+   - checks that the version matches `version.rb` and has a changelog section;
+   - builds the gem reproducibly and generates a CycloneDX SBOM;
+   - attests the build provenance and the SBOM;
+   - pushes to RubyGems with trusted publishing (no API key) and a Sigstore attestation;
+   - creates the `vX.Y.Z` tag and the GitHub Release, with the changelog section as notes.
+
+The job is safe to re-run: when the version is already on RubyGems, it doesn't push again, and only finishes the missing steps. To publish a version that is already on `main` without a release pull request, such as the first one, run `gh workflow run publish-gem.yml --ref main -f version=X.Y.Z`.
+
+Publishing to RubyGems can't be undone, and a version number can never be reused.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
