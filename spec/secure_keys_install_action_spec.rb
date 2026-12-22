@@ -10,8 +10,20 @@ RSpec.describe Fastlane::Actions::SecureKeysInstallAction do
   end
 
   it 'installs the build phase' do
-    expect(run_lane('secure_keys_install(target: "MyApp")')).to be(true)
+    run_lane('secure_keys_install(target: "MyApp")')
+
     expect(FakeSecureKeys.arguments(@folder)).to eq(%w[source install --target MyApp])
+  end
+
+  it 'tells whether the project changed' do
+    FileUtils.mkdir_p(File.join(@folder, 'App.xcodeproj'))
+    pbxproj = File.join(@folder, 'App.xcodeproj', 'project.pbxproj')
+    File.write(pbxproj, "// project\n")
+
+    expect(run_lane('secure_keys_install(target: "MyApp")')).to be(false)
+
+    ENV['FAKE_CHANGE'] = pbxproj
+    expect(run_lane('secure_keys_install(target: "MyApp")')).to be(true)
   end
 
   it 'passes the project, environments, phase command and flags' do
@@ -22,8 +34,9 @@ RSpec.describe Fastlane::Actions::SecureKeysInstallAction do
     RUBY
 
     expect(FakeSecureKeys.arguments(@folder)).to eq(
-      %w[source install --target MyApp --xcodeproj App.xcodeproj --environments Debug=development,Release=production
-         --command /opt/homebrew/bin/secure-keys --strict --disable-script-sandboxing]
+      ['source', 'install', '--target', 'MyApp', '--xcodeproj', File.join(Dir.pwd, 'App.xcodeproj'),
+       '--environments', 'Debug=development,Release=production',
+       '--command', '/opt/homebrew/bin/secure-keys', '--strict', '--disable-script-sandboxing']
     )
   end
 
@@ -31,6 +44,15 @@ RSpec.describe Fastlane::Actions::SecureKeysInstallAction do
     run_lane('secure_keys_install(environments: "Debug=development")')
 
     expect(FakeSecureKeys.arguments(@folder)).to eq(%w[source install --environments Debug=development])
+  end
+
+  it "installs from the project's folder" do
+    project_folder = File.join(@folder, 'ios')
+    FileUtils.mkdir_p(project_folder)
+
+    run_lane("secure_keys_install(xcodeproj: '#{project_folder}/App.xcodeproj')")
+
+    expect(FakeSecureKeys.directory(@folder)).to eq(File.realpath(project_folder))
   end
 
   it 'stops the lane when the install fails' do
