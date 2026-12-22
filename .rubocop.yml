@@ -28,6 +28,7 @@ Naming/PredicatePrefix:
 Naming/PredicateMethod:
   Exclude:
     - lib/fastlane/plugin/secure_keys/actions/*.rb
+    - fastlane/actions/*.rb
 
 # Fastlane is fastlane's namespace, documented there
 Style/Documentation:
