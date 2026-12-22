@@ -5,8 +5,8 @@ RSpec.describe Fastlane::Helper::SecureKeysCommand do
 
   before { stub_const("#{described_class}::SEARCH_PATHS", []) }
 
-  def locate(env: {}, explicit: nil)
-    described_class.locate(explicit: explicit, env: env, directory: @folder)
+  def locate(env: {}, explicit: nil, installed: nil)
+    described_class.locate(explicit: explicit, env: env, directory: @folder, installed: installed)
   end
 
   it 'uses the command it is given, split on spaces as the build phase does' do
@@ -19,7 +19,41 @@ RSpec.describe Fastlane::Helper::SecureKeysCommand do
   it 'runs through Bundler when Gemfile.lock lists secure-keys' do
     File.write(File.join(@folder, 'Gemfile.lock'), "GEM\n  specs:\n    secure-keys (3.3.0)\n      json (~> 2.10)\n")
 
-    expect(locate.argv).to eq(%w[bundle exec secure-keys])
+    command = locate
+
+    expect(command.argv).to eq(%w[bundle exec secure-keys])
+    expect(command.environment).to eq('BUNDLE_GEMFILE' => File.join(@folder, 'Gemfile'))
+  end
+
+  it 'names the Gemfile with an absolute path, for the build phase in $SRCROOT' do
+    File.write(File.join(@folder, 'Gemfile.lock'), "    secure-keys (3.3.0)\n")
+
+    env = {}
+    locate(env: { 'BUNDLE_GEMFILE' => 'Gemfile' }).export(env)
+
+    expect(env).to eq('BUNDLE_GEMFILE' => File.join(@folder, 'Gemfile'))
+  end
+
+  it 'prefers the gem installed with the plugin to one on PATH' do
+    FakeSecureKeys.install(@folder)
+
+    command = locate(env: { 'PATH' => @folder }, installed: '/gems/bin/secure-keys')
+
+    expect(command.argv).to eq(['/gems/bin/secure-keys'])
+    expect(command.source).to eq(:gem)
+  end
+
+  it 'keeps a bundle without secure-keys away from the installed gem' do
+    command = locate(env: { 'RUBYOPT' => '-rbundler/setup' }, installed: '/gems/bin/secure-keys')
+
+    expect(command.argv.last(2)).to eq(['BUNDLER_SETUP', '/gems/bin/secure-keys'])
+  end
+
+  it "finds RubyGems' wrapper for the secure-keys gem in this bundle", :installed_gem do
+    executable = described_class.installed_executable
+
+    expect(executable).to end_with('/secure-keys')
+    expect(`#{executable} --version`).to start_with('secure-keys version: v3.')
   end
 
   it 'reads the lockfile next to BUNDLE_GEMFILE' do
