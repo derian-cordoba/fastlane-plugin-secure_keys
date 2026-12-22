@@ -1,6 +1,6 @@
 require 'fastlane/action'
 require_relative '../helper/secure_keys_command'
-require_relative '../helper/secure_keys_runner'
+require_relative '../helper/secure_keys_installer'
 
 module Fastlane
   module Actions
@@ -9,27 +9,20 @@ module Fastlane
     class SecureKeysInstallAction < Action
       def self.run(params)
         command = Helper::SecureKeysCommand.locate(explicit: params[:command])
-        passed = Helper::SecureKeysRunner.run(command, arguments(params))
-        UI.user_error!('secure-keys source install failed; see the message above') unless passed
+        installer = Helper::SecureKeysInstaller.new(command, xcodeproj: params[:xcodeproj])
+        installer.install(target: params[:target],
+                          environments: params[:environments],
+                          phase_command: params[:phase_command],
+                          strict: params[:strict],
+                          disable_script_sandboxing: params[:disable_script_sandboxing])
 
-        UI.success('Added the secure-keys build phase. Commit the project, and keep .secure-keys/ out of git')
-        true
-      end
+        if installer.changed?
+          UI.success("Added the secure-keys build phase to #{installer.project_name}. Commit the project, and keep .secure-keys/ out of git")
+        else
+          UI.message("The secure-keys build phase in #{installer.project_name} is already up to date")
+        end
 
-      def self.arguments(params)
-        arguments = %w[source install]
-        arguments += ['--target', params[:target]] if params[:target]
-        arguments += ['--xcodeproj', params[:xcodeproj]] if params[:xcodeproj]
-        arguments += ['--environments', environments(params[:environments])] if params[:environments]
-        arguments += ['--command', params[:phase_command]] if params[:phase_command]
-        arguments << '--strict' if params[:strict]
-        arguments << '--disable-script-sandboxing' if params[:disable_script_sandboxing]
-        arguments
-      end
-
-      # { "Debug" => "development" } or "Debug=development", as secure-keys takes it
-      def self.environments(value)
-        value.is_a?(Hash) ? value.map { |configuration, environment| "#{configuration}=#{environment}" }.join(',') : value.to_s
+        installer.changed?
       end
 
       def self.description
@@ -51,7 +44,7 @@ module Fastlane
                                        type: String),
           FastlaneCore::ConfigItem.new(key: :xcodeproj,
                                        env_name: 'FL_SECURE_KEYS_INSTALL_XCODEPROJ',
-                                       description: 'The Xcode project. By default, the first one in the current folder',
+                                       description: 'The Xcode project. secure-keys then runs in its folder, as the build phase does, and reads the .secure-keys.yml there. By default, the first project in the current folder',
                                        optional: true,
                                        type: String),
           FastlaneCore::ConfigItem.new(key: :environments,
@@ -88,7 +81,7 @@ module Fastlane
       end
 
       def self.return_value
-        'true when the phase was added or updated'
+        'true when the project changed (the phase was added or updated), false when it was already up to date'
       end
 
       def self.return_type

@@ -1,0 +1,4 @@
+# Lanes for developing the plugin. Each group of lanes lives in fastlane/lanes, its steps in
+# fastlane/actions (loaded by fastlane on its own) and their shared settings in fastlane/helper.
+
+import 'lanes/playground.rb'

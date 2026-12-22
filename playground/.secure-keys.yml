@@ -1,0 +1,10 @@
+# Used by `bundle exec fastlane playground keychain:true`. The playground keeps its secrets under
+# its own Keychain identifier, so it never reads another project's (the default is secure-keys).
+environments:
+  playground:
+    identifier: secure-keys-playground
+    source: keychain
+    keys:
+      - superSecret
+      - firebaseApiKey
+      - stripeApiKey

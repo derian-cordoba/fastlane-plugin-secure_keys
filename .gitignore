@@ -3,3 +3,9 @@
 /coverage/
 *.gem
 Gemfile.lock
+
+# The playground's working copy and fastlane's output
+/playground/.work/
+/fastlane/report.xml
+/fastlane/README.md
+/fastlane/test_output/

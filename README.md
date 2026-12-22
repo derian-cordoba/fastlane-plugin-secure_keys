@@ -22,6 +22,12 @@ The plugin depends on the `secure-keys` gem, so `bundle install` installs the CL
 bundle exec fastlane run secure_keys_install target:MyApp
 ```
 
+Or let your lane add it the first time it runs, with `install: true`:
+
+```ruby
+secure_keys(target: "MyApp", install: true)
+```
+
 **Building from Xcode** (⌘B) runs the same build phase, but without fastlane, so it can't use the copy in your bundle: Xcode doesn't see rbenv, asdf or your bundle's gems. Anyone who builds from Xcode needs a `secure-keys` that Xcode finds, and Homebrew is the simplest:
 
 ```bash
@@ -40,12 +46,12 @@ bundle exec fastlane run secure_keys_install target:MyApp
 secure_keys_install(target: "MyApp", environments: { "Debug" => "development", "Release" => "production" })
 ```
 
-It runs `secure-keys source install`, which adds a Run Script phase that writes the encrypted `.secure-keys/Generated/SecureKeys.swift` on every build, and adds that file to the target. It changes the Xcode project, so run it once and commit the result rather than in every lane. Running it again updates the phase.
+It runs `secure-keys source install`, which adds a Run Script phase that writes the encrypted `.secure-keys/Generated/SecureKeys.swift` on every build, and adds that file to the target. It changes the Xcode project, so run it once and commit the result rather than in every lane. Running it again updates the phase, or leaves the project untouched when nothing changed. It returns whether the project changed.
 
 | Option | Default | Description |
 |---|---|---|
 | `target` | the only app target | The app target that compiles the secrets |
-| `xcodeproj` | the first in the folder | The Xcode project |
+| `xcodeproj` | the first in the folder | The Xcode project. secure-keys runs in its folder, and reads the `.secure-keys.yml` there |
 | `environments` | | The environment in `.secure-keys.yml` for each build configuration, as a Hash or as `"Debug=development,Release=production"` |
 | `strict` | `false` | Generate redacted secrets, and fail the build when one is printed or logged (Swift 6.1+) |
 | `disable_script_sandboxing` | `false` | Set `ENABLE_USER_SCRIPT_SANDBOXING=NO`. secure-keys works with Xcode's sandbox, so it's rarely needed |
@@ -63,11 +69,18 @@ end
 
 `setup_secure_keys` is the same action, for lanes that read better with a verb.
 
+**With `install: true`**, it first adds the build phase to `target` when it's missing or out of date, as `secure_keys_install` does. Installing again with the same options leaves the project untouched, so the option is off by default only because it may change your project:
+
+- **Locally**, when the project changes, it asks you to commit it, and goes on.
+- **On CI**, when the project changes, it stops the lane. The change would be lost with the checkout, and builds from Xcode would still have no phase, so run `secure_keys_install` locally and commit the project instead. When the phase is already committed, nothing changes, and the lane goes on.
+
+For other install options (`environments`, `strict`, `phase_command`), use `secure_keys_install`.
+
 It does three things:
 
 1. **Finds secure-keys.** It uses `bundle exec secure-keys` when your `Gemfile.lock` lists it, which it does once the plugin is in your `Pluginfile`. Without Bundler, it uses the gem installed with the plugin, and then `secure-keys` on `PATH` or in Homebrew's folders (`/opt/homebrew/bin`, `/usr/local/bin`).
 2. **Exports `SECURE_KEYS_COMMAND`** (and `SECURE_KEYS_CI` with `ci: true`, and `BUNDLE_GEMFILE` with an absolute path for the bundle). gym, scan and xcodebuild pass them to the build phase, which then runs the same copy from `$SRCROOT`.
-3. **Runs `secure-keys doctor`.** It checks that every secret resolves and that the project is set up, without printing a value, and fails the lane otherwise.
+3. **Runs `secure-keys doctor`.** It checks that every secret resolves and that the project is set up, without printing a value, and fails the lane otherwise. With `xcodeproj`, it runs in the project's folder, as the build phase does (`cd "$SRCROOT"`), so it reads the same `.secure-keys.yml` even though fastlane runs actions from the folder above `fastlane/`.
 
 **Under `bundle exec fastlane`**, Bundler makes every Ruby program it starts load fastlane's bundle. The copy in your bundle works there, but one installed with Homebrew or RubyGems (with `command:`, or a bundle without the plugin) fails with "Could not find … in locally installed gems", and so does the build phase. For those, the action runs secure-keys, and exports the command, with Bundler's variables removed (`/usr/bin/env -u RUBYOPT -u RUBYLIB -u BUNDLER_SETUP …`).
 
@@ -78,6 +91,7 @@ It does three things:
 | `xcodeproj` | the first in the folder | The Xcode project |
 | `ci` | `false` | Read environment variables instead of the Keychain, here and in the build phase. secure-keys detects most CI services on its own |
 | `allow_production` | `false` | Report live production credentials as a warning instead of a failure |
+| `install` | `false` | Add the build phase to `target` first when it's missing. On CI, a change stops the lane |
 | `doctor` | `true` | Run `secure-keys doctor`. With `false`, the action only exports the command |
 | `command` | found automatically, or `$SECURE_KEYS_COMMAND` | The secure-keys command, such as `bundle exec secure-keys` |
 
@@ -125,6 +139,38 @@ bundle install
 bundle exec rspec      # the specs run a stand-in for secure-keys
 bundle exec rubocop
 ```
+
+### Playground
+
+The `playground` lane tries the plugin on a real app (`playground/`, the SwiftUIApp from secure-keys' fixtures, without the build phase). Each run copies it to `playground/.work` (git-ignored), adds the phase (with `secure_keys(install: true)` for demo values, and with `secure_keys_install` and the `playground` environment for the Keychain), runs doctor, builds with gym for the simulator, checks that `SecureKeys.swift` was generated encrypted with `0600` permissions, and runs `secure_keys_validate`. It needs full Xcode.
+
+```bash
+bundle exec fastlane playground                  # demo values from environment variables, as in CI
+bundle exec fastlane playground keychain:true    # your Keychain, as in a local build
+bundle exec fastlane playground_clean
+```
+
+The Fastfile only imports lane files. Each group of lanes lives in `fastlane/lanes`, its steps are local actions in `fastlane/actions`, which fastlane loads on its own, and their shared settings live in `fastlane/helper`:
+
+| File | Role |
+|---|---|
+| `fastlane/lanes/playground.rb` | `playground` and `playground_clean`, and the private lanes `set_up_playground`, `build_playground` and `validate_playground` |
+| `fastlane/actions/copy_playground_app.rb` | Copies the app to `playground/.work` and returns its paths |
+| `fastlane/actions/provide_playground_secrets.rb` | Sets the demo values, or leaves the secrets to the Keychain |
+| `fastlane/actions/verify_generated_secrets.rb` | Checks the generated file: present, `0600`, no plain values |
+| `fastlane/actions/delete_playground_copy.rb` | Deletes `playground/.work` |
+| `fastlane/helper/playground_app.rb` | The app's target, scheme, secret names and paths |
+
+With `keychain:true`, the playground reads the `playground` environment in `playground/.secure-keys.yml`. That environment has its own Keychain identifier, `secure-keys-playground`, so a run never picks up another project's secrets under the default `secure-keys` identifier. Add the app's secrets first, from `playground/`:
+
+```bash
+cd playground
+bundle exec secure-keys keys add superSecret --env playground
+bundle exec secure-keys keys add firebaseApiKey --env playground
+bundle exec secure-keys keys add stripeApiKey --env playground
+```
+
+If one is missing, `secure_keys` stops the lane before the build and names it.
 
 ## License
 
